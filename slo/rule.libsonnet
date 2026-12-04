@@ -93,9 +93,17 @@ local defaultBurnRate = import 'burn_rate.libsonnet';
     // Interpolated into the annotation formats as `%(pct)s`: jsonnet's `%` substitutes
     // values without rescanning them, so the `%.1f` inside needs no escaping.
     local budgetPct = '{{ with $values.B }}{{ printf "%.1f" .Value }}{{ else }}?{{ end }}';
+    // The burn the alert actually SAW, as opposed to the tier's threshold. The tier text
+    // below ("1x the sustainable pace, which exhausts the month in 30 days") describes
+    // the trigger, so on a slow-burn tier it reads as harmless however fast the budget
+    // is really going. Grafana annotation templates cannot do arithmetic, so both
+    // numbers are server-side math expressions over `B` (see `actualBurnNodes`), read
+    // back through `$values` exactly like `budgetPct`.
+    local pace = '{{ with $values.%s }}{{ printf "%%.1f" .Value }}{{ else }}?{{ end }}' % $.paceRef;
+    local lasts = '{{ with $values.%s }}{{ printf "%%.1f" .Value }}{{ else }}?{{ end }}' % $.lastsRef;
     // Instant, not range: the burn windows live inside the expression, so evaluating it
     // once per rule run is all the `Last` reducer can use. See instant_query.
-    instantQuery(alertRule.prometheus(
+    local built = instantQuery(alertRule.prometheus(
       name = '%s - SLO %s' % [o.name_prefix, tier.name],
       folder_uid = folder_uid,
       rule_group = tier.group,
@@ -136,14 +144,17 @@ local defaultBurnRate = import 'burn_rate.libsonnet';
         },
         description: (
           '{{ $labels.sli }}%(dim)s burned %(pct)s%% of its 30-day error ' +
-          'budget in the last %(long)s, and is still burning as of the last %(short)s. ' +
-          'Tier limit is %(long_pct)s%% per %(long)s — %(burn)gx the sustainable pace, which ' +
-          'exhausts the month in %(exhaust)s. Objective: {{ $labels.objective }}.%(hint)s ' +
+          'budget in the last %(long)s — %(pace)sx the sustainable pace, so at this rate ' +
+          'a full month of budget lasts %(lasts)s days — and is still burning as of the last ' +
+          '%(short)s. This tier fires above %(long_pct)s%% per %(long)s (%(burn)gx, a full ' +
+          'budget gone in %(exhaust)s). Objective: {{ $labels.objective }}.%(hint)s ' +
           'Budget alert, not an outage: a 5-minute chart can look healthy while the month is ' +
           'still being missed. Dashboard: SLIs row at %(long)s, %(dashboard_hint)s'
         ) % {
           dim: o.dimension_template,
           pct: budgetPct,
+          pace: pace,
+          lasts: lasts,
           long: tier.long,
           short: tier.short,
           burn: tier.burn,
@@ -166,7 +177,42 @@ local defaultBurnRate = import 'burn_rate.libsonnet';
       // `grafana_alerting_rule_evaluation_failures_total`, which reaches whoever owns
       // the monitoring stack rather than whoever is on call for the service.
       exec_err_state = alertRule.execErrStates.OK,
-    )),
+    ));
+    built { data+: $.actualBurnNodes(tier) },
+
+  /** refId of the math node holding the observed burn, in multiples of the sustainable pace. */
+  paceRef:: 'PACE',
+  /** refId of the math node holding how many days a full 30-day budget lasts at that burn. */
+  lastsRef:: 'LASTS',
+
+  /**
+   * Two Grafana math expressions over `B` (percent of the 30-day budget spent in the
+   * long window). Neither feeds the condition, which stays `C`; they exist only so the
+   * annotations can state what the alert observed.
+   *
+   *   PACE  = B / (percent spent in the long window at exactly 1x)
+   *   LASTS = 30 / PACE, folded into one constant so it is a single division
+   *
+   * B is above the tier's threshold whenever a series exists, so neither divides by 0.
+   */
+  actualBurnNodes(tier)::
+    local onePacePct = 100 * tier.long_seconds / (30 * 86400);
+    local node(ref, expression) = {
+      refId: ref,
+      queryType: '',
+      relativeTimeRange: { from: 0, to: 0 },
+      datasourceUid: '__expr__',
+      model: {
+        refId: ref,
+        type: 'math',
+        datasource: { type: '__expr__', uid: '__expr__' },
+        expression: expression,
+      },
+    };
+    [
+      node($.paceRef, '$B / %.10g' % onePacePct),
+      node($.lastsRef, '%.10g / $B' % (30 * onePacePct)),
+    ],
 
   /**
    * How long the whole 30-day budget lasts at this tier's burn rate — the concrete
