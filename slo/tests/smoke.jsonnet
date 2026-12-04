@@ -45,6 +45,26 @@ assert std.all([r.exec_err_state == 'OK' for r in rules]) :
        'slo/rule.libsonnet: burn-rate rules must not alert on evaluation errors; ' +
        'monitor rule health via grafana_alerting_rule_evaluation_failures_total instead.';
 
+// The description states the burn the alert OBSERVED, not only the tier threshold —
+// a slow-burn tier reading "1x, exhausts the month in 30 days" was taken as harmless
+// while the budget was really going 1.3x. Both numbers are math nodes over `B`; each
+// rule must carry them, reference them, and keep `C` as the condition.
+local refs(r) = [d.refId for d in r.data];
+assert std.all([
+  std.member(refs(r), sloRule.paceRef) && std.member(refs(r), sloRule.lastsRef) && r.condition == 'C'
+  for r in rules
+]) : 'slo/rule.libsonnet: every burn-rate rule needs the PACE and LASTS math nodes, with C as the condition.';
+assert std.all([
+  std.length(std.findSubstr('$values.' + sloRule.paceRef, r.annotations.description)) == 1 &&
+  std.length(std.findSubstr('$values.' + sloRule.lastsRef, r.annotations.description)) == 1
+  for r in rules
+]) : 'slo/rule.libsonnet: the description must print the observed pace and how long a budget lasts.';
+// 3d at 1x is 10% of the month: PACE divides by 10, LASTS is 300 / B.
+local slow = [r for r in rules if std.endsWith(r.name, 'error budget depleting (latency)') || r.labels.long_window == '3d'][0];
+local mathOf(r, ref) = [d.model.expression for d in r.data if d.refId == ref][0];
+assert mathOf(slow, sloRule.paceRef) == '$B / 10' : mathOf(slow, sloRule.paceRef);
+assert mathOf(slow, sloRule.lastsRef) == '300 / $B' : mathOf(slow, sloRule.lastsRef);
+
 {
   groups: groups,
   burn_panel: sloPanels.burn_rate(ds, fixtures.slis, { dimension_word: 'route' }),
