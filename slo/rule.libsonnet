@@ -105,26 +105,10 @@ local defaultBurnRate = import 'burn_rate.libsonnet';
     // present and prints as 0. A real capture of these rules always carries labels (at
     // least `sli`), so `.Labels` is the test. See `captured`.
     local budgetPct = $.captured('B', '{{ printf "%.1f" .Value }}', '?');
-    // How long until the SLO is violated, from the `LASTS` node (see `lastsNodes`), in
-    // days, hours or minutes, whichever reads best.
-    local untilViolation = $.untilViolation($.lastsRef);
-    // The rule unions every SLI in the tier, so anything that differs per SLI (its name,
-    // objective, threshold, how many decimals its percentages need) is chosen inside the
-    // template by the instance's `sli` label.
+    // The description reads how long until the SLO is violated from the `LASTS` node
+    // (see `lastsNodes`), and the 30-day SLI from its own query (see `annotation`).
     local covered = [s for s in slis if burnRate.covers(s, tier)];
-    local perSli(f) =
-      if std.length(covered) == 1 then f(covered[0])
-      else std.join('', [
-        '{{ %s eq $labels.sli "%s" }}%s' % [if i == 0 then 'if' else 'else if', covered[i].key, f(covered[i])]
-        for i in std.range(0, std.length(covered) - 1)
-      ]) + '{{ end }}';
-    local threshold(s) = if std.objectHas(s, 'threshold') then ' ' + s.threshold else '';
-    local sliLine(s) =
-      // Two decimals finer than the objective, so a value just under it never rounds
-      // up to read as meeting it.
-      $.captured($.sliRef, '{{ printf "%%.%df" .Value }}' % ($.objectiveDecimals(s) + 2), '?') +
-      '%' + threshold(s);
-    local sloLine(s) = '%s%%%s' % [$.objectivePct(s), threshold(s)];
+    local annotation = $.annotation(ds, covered, o, tier.long, tier.interval_seconds, $.lastsRef);
     // Instant, not range: the burn windows live inside the expression, so evaluating it
     // once per rule run is all the `Last` reducer can use. See instant_query.
     local built = instantQuery(alertRule.prometheus(
@@ -169,19 +153,7 @@ local defaultBurnRate = import 'burn_rate.libsonnet';
         // Short lines, not prose: when the SLO will be violated (or that it is), what is
         // burning, then the 30-day SLI against its objective. Real newlines, which
         // Grafana and incident.io both keep in a plain-text description.
-        description: std.join('\n', [
-          // Below its objective over the trailing 30 days, the SLO is being violated
-          // whatever the burn says, so that comes first.
-          '{{ $objective := 0.0 }}%(setObjective)s{{ $violated := false }}' % { setObjective: perSli(function(s) '{{ $objective = %s }}' % $.objectiveFloat(s)) } +
-          $.captured($.sliRef, '{{ if lt .Value $objective }}{{ $violated = true }}{{ end }}', '') +
-          '{{ if $violated }}SLO is being violated{{ else }}%s{{ end }}: %s%s' % [untilViolation, perSli($.sliName), o.dimension_template],
-          '',
-          'SLI: ' + perSli(sliLine),
-          'SLO: ' + perSli(sloLine),
-        ] + (
-          if o.dashboard_uid == '' then []
-          else ['', 'Dashboard: ' + $.dashboardUrl(o, tier, perSli)]
-        )),
+        description: annotation.description,
       },
       no_data_state = alertRule.noDataStates.OK,
       // A burn-rate rule measures a 30-day budget; a datasource that errored for one
@@ -197,7 +169,57 @@ local defaultBurnRate = import 'burn_rate.libsonnet';
       // the monitoring stack rather than whoever is on call for the service.
       exec_err_state = alertRule.execErrStates.OK,
     ));
-    built { data+: $.lastsNodes(ds, o, covered, tier) + $.measuredNodes(ds, burnRate, covered, tier) },
+    built { data+: $.lastsNodes(ds, o, covered, tier) + annotation.data },
+
+  /**
+   * The description, and the nodes it reads besides `days_ref`, for any SLO rule over
+   * `slis`. Public so a consumer's own SLO rule (a budget-aware "runway" rule, say) gets
+   * the same text as the burn tiers: merge it in with
+   *
+   *   local a = sloRule.annotation(ds, slis, opts, '6h', 300, 'DAYS');
+   *   rule { annotations+: { description: a.description }, data+: a.data }
+   *
+   * where `DAYS` is the rule's own node holding days until the SLO is violated (0 or
+   * less once it is). `window` is the dashboard link's time range; `interval_seconds`
+   * the rule's evaluation interval. `opts` are the same as `ruleGroups`'.
+   */
+  annotation(ds, slis, opts, window, interval_seconds, days_ref)::
+    local o = $.defaults + opts;
+    // The rule unions every SLI, so anything that differs per SLI (its name, objective,
+    // threshold, how many decimals its percentages need) is chosen inside the template
+    // by the instance's `sli` label.
+    local perSli(f) =
+      if std.length(slis) == 1 then f(slis[0])
+      else std.join('', [
+        '{{ %s eq $labels.sli "%s" }}%s' % [if i == 0 then 'if' else 'else if', slis[i].key, f(slis[i])]
+        for i in std.range(0, std.length(slis) - 1)
+      ]) + '{{ end }}';
+    local threshold(s) = if std.objectHas(s, 'threshold') then ' ' + s.threshold else '';
+    local sliLine(s) =
+      // Two decimals finer than the objective, so a value just under it never rounds
+      // up to read as meeting it.
+      $.captured($.sliRef, '{{ printf "%%.%df" .Value }}' % ($.objectiveDecimals(s) + 2), '?') +
+      '%' + threshold(s);
+    local sloLine(s) = '%s%%%s' % [$.objectivePct(s), threshold(s)];
+    {
+      // Short lines, not prose: when the SLO will be violated (or that it is), what is
+      // burning, then the 30-day SLI against its objective. Real newlines, which
+      // Grafana and incident.io both keep in a plain-text description.
+      description: std.join('\n', [
+        // Below its objective over the trailing 30 days, the SLO is being violated
+        // whatever the burn says, so that comes first.
+        '{{ $objective := 0.0 }}%(setObjective)s{{ $violated := false }}' % { setObjective: perSli(function(s) '{{ $objective = %s }}' % $.objectiveFloat(s)) } +
+        $.captured($.sliRef, '{{ if lt .Value $objective }}{{ $violated = true }}{{ end }}', '') +
+        '{{ if $violated }}SLO is being violated{{ else }}%s{{ end }}: %s%s' % [$.untilViolation(days_ref), perSli($.sliName), o.dimension_template],
+        '',
+        'SLI: ' + perSli(sliLine),
+        'SLO: ' + perSli(sloLine),
+      ] + (
+        if o.dashboard_uid == '' then []
+        else ['', 'Dashboard: ' + $.dashboardUrl(o, window, perSli)]
+      )),
+      data: $.unitNodes(days_ref) + $.measuredNodes(ds, o.burn_rate, slis, interval_seconds),
+    },
 
   /** refId of the node holding how many days are left until the SLO is violated. */
   lastsRef:: 'LASTS',
@@ -286,13 +308,13 @@ local defaultBurnRate = import 'burn_rate.libsonnet';
       if o.days_until_violation == null then [
         $.mathNode($.lastsRef, '%.10g / $B' % (30 * onePacePct)),
       ] else [
-        $.instantNode(ds, $.lastsQueryRef, tier, std.join('\n  or\n', [
+        $.instantNode(ds, $.lastsQueryRef, tier.interval_seconds, std.join('\n  or\n', [
           'label_replace(%s, "sli", "%s", "", "")' % [o.days_until_violation(s, tier), s.key]
           for s in slis
         ])),
         $.reduceNode($.lastsRef, $.lastsQueryRef),
       ]
-    ) + $.unitNodes($.lastsRef),
+    ),
 
   /**
    * An instant Prometheus query feeding the annotation only. It always returns a series:
@@ -300,10 +322,10 @@ local defaultBurnRate = import 'burn_rate.libsonnet';
    * would silence a firing alert over a missing annotation number. The placeholder's
    * `sli` matches no SLI, so it never attaches to an instance.
    */
-  instantNode(ds, ref, tier, expr):: {
+  instantNode(ds, ref, interval_seconds, expr):: {
     refId: ref,
     queryType: '',
-    relativeTimeRange: { from: tier.interval_seconds, to: 0 },
+    relativeTimeRange: { from: interval_seconds, to: 0 },
     datasourceUid: ds.prometheus_uid,
     model: {
       refId: ref,
@@ -336,9 +358,9 @@ local defaultBurnRate = import 'burn_rate.libsonnet';
    * (`dashboard_panel_id`), plus `dashboard_query` (a template, e.g. a `var-chain`
    * parameter from `$labels`).
    */
-  dashboardUrl(o, tier, perSli)::
+  dashboardUrl(o, window, perSli)::
     local panels = perSli(function(s) if std.objectHas(s, 'dashboard_panel_id') then '&viewPanel=%d' % s.dashboard_panel_id else '');
-    '{{ externalURL }}/d/%s?from=now-%s&to=now%s%s' % [o.dashboard_uid, tier.long, panels, o.dashboard_query],
+    '{{ externalURL }}/d/%s?from=now-%s&to=now%s%s' % [o.dashboard_uid, window, panels, o.dashboard_query],
 
   /**
    * The SLI over the trailing 30 days (burn_rate.sli_30d_pct), the window the SLO is
@@ -346,8 +368,8 @@ local defaultBurnRate = import 'burn_rate.libsonnet';
    * Grafana only captures single-number frames into `$values`. See `instantNode` for
    * why it can never make the evaluation NoData.
    */
-  measuredNodes(ds, burnRate, slis, tier):: [
-    $.instantNode(ds, $.sliQueryRef, tier, std.join('\n  or\n', [burnRate.sli_30d_pct(s) for s in slis])),
+  measuredNodes(ds, burnRate, slis, interval_seconds):: [
+    $.instantNode(ds, $.sliQueryRef, interval_seconds, std.join('\n  or\n', [burnRate.sli_30d_pct(s) for s in slis])),
     $.reduceNode($.sliRef, $.sliQueryRef),
   ],
 

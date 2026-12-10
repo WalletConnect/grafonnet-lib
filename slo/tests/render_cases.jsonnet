@@ -29,6 +29,10 @@ local latency = {
     dashboard_uid: 'blockchainapi-prod',
     dashboard_query: '{{ if $labels.chain_id }}&var-chain={{ $labels.chain_id | urlquery }}{{ end }}',
   }).annotations.description,
+  // A consumer's own budget-aware rule, whose `DAYS` node holds days until violation.
+  runway: sloRule.annotation(ds, [latency], {
+    dimension_template: '{{ if $labels.chain_name }} on {{ $labels.chain_name }} ({{ $labels.chain_id }}){{ end }}',
+  }, '6h', 300, 'DAYS').description,
   multi: sloRule.rule(ds, 'f', fixtures.slis, fast, {
     dimension_template: '{{ if $labels.route }} on route {{ $labels.route }}{{ end }}',
   }).annotations.description,

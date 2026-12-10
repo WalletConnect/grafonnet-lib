@@ -330,19 +330,23 @@
   recorded_events:: null,
 
   /**
-   * Where `recording_group` records each SLI's 30-day bad count:
-   * `recorded_events.bad_metric`, default `slo:bad:increase30d`.
+   * Where `recording_group` records each SLI's 30-day bad count, if anywhere:
+   * `recorded_events.bad_metric`, e.g. `slo:bad:increase30d`. OPT-IN, so a consumer
+   * already recording that metric itself does not end up with two rules writing the
+   * same series. Without it, `bad_30d` scans 30 days live on every evaluation, which a
+   * consumer that set `recorded_events` to save exactly that cost will want to avoid.
    */
-  recorded_bad_metric:: std.get($.recorded_events, 'bad_metric', 'slo:bad:increase30d'),
+  recorded_bad_metric::
+    if $.recorded_events == null then null else std.get($.recorded_events, 'bad_metric', null),
 
   /**
-   * The 30-day bad count, from the recording rule when `recorded_events` is set. Unlike
-   * `events_30d` there is no fallback: it only feeds the SLI an alert PRINTS (see
-   * `sli_30d_pct`), never a condition, so a missing recording shows as "?" rather than
-   * costing a live 30-day scan on every evaluation.
+   * The 30-day bad count, from the recording rule when `recorded_events.bad_metric` is
+   * set. Unlike `events_30d` there is no fallback: it only feeds the SLI an alert
+   * PRINTS (see `sli_30d_pct`), never a condition, so a missing recording shows as "?"
+   * rather than costing a live 30-day scan on every evaluation.
    */
   bad_30d(sli)::
-    if $.recorded_events == null then $.bad_count(sli, '30d')
+    if $.recorded_bad_metric == null then $.bad_count(sli, '30d')
     else 'max without (sli) (last_over_time(%s{sli="%s"}[%s]))' % [
       $.recorded_bad_metric,
       sli.key,
@@ -378,13 +382,14 @@
             expr: sli.events('30d'),
             labels: { sli: sli.key },
           },
-          // The 30-day BAD count too, for the alert's 30-day SLI (`sli_30d_pct`).
-          {
+        ] + (
+          // The 30-day BAD count too, when asked for (`recorded_events.bad_metric`).
+          if $.recorded_bad_metric == null then [] else [{
             record: $.recorded_bad_metric,
             expr: $.bad_count(sli, '30d'),
             labels: { sli: sli.key },
-          },
-        ]
+          }]
+        )
         for sli in slis
       ]),
     },
@@ -486,9 +491,9 @@
    * "SLO: 95%" agrees with the budget the alert is talking about, and below the
    * objective means the budget is already spent.
    *
-   * Reads both 30-day counts from the recording rules when `recorded_events` is set,
-   * since a live 30-day scan on every evaluation of every tier is what those exist to
-   * avoid.
+   * Reads both 30-day counts from the recording rules when `recorded_events` (and its
+   * `bad_metric`) are set, since a live 30-day scan on every evaluation of every tier
+   * is what those exist to avoid.
    *
    * Tagged with `sli` ONLY — not `objective`, and not `decorate`. The alert reads this
    * through `$values`, and Grafana attaches a captured value to an alert instance when

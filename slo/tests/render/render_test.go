@@ -104,6 +104,17 @@ func TestDescriptions(t *testing.T) {
 			want:   "? until SLO violation: RPC Chain Latency on chain eip155:100\n\nSLI: ?% < 500ms\nSLO: 95% < 500ms" + link,
 		},
 		{
+			name: "consumer days, left", tmpl: cases["runway"], labels: gnosis,
+			values: with(lasts("DAYS", 3.2), "SLI", 95.08),
+			want:   "3.2 days until SLO violation: RPC Chain Latency on Gnosis Chain Mainnet (eip155:100)\n\nSLI: 95.08% < 500ms\nSLO: 95% < 500ms",
+		},
+		{
+			// A budget-aware rule reads 0 days once the budget is spent.
+			name: "consumer days, spent", tmpl: cases["runway"], labels: gnosis,
+			values: with(lasts("DAYS", 0), "SLI", 94.97),
+			want:   "SLO is being violated: RPC Chain Latency on Gnosis Chain Mainnet (eip155:100)\n\nSLI: 94.97% < 500ms\nSLO: 95% < 500ms",
+		},
+		{
 			name: "several SLIs in one rule", tmpl: cases["multi"], labels: map[string]string{"sli": "by-route", "route": "/a"},
 			values: with(lasts("LASTS", 3.5), "SLI", 99.31),
 			want:   "3.5 days until SLO violation: By Route on route /a\n\nSLI: 99.31%\nSLO: 99%",

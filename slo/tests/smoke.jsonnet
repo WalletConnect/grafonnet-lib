@@ -106,6 +106,22 @@ assert node(hooked, sloRule.lastsRef).model.type == 'reduce';
 assert node(hooked, sloRule.lastsRef).model.expression == sloRule.lastsQueryRef;
 assert std.startsWith(node(hooked, sloRule.lastsQueryRef).model.expr, 'label_replace(my_days{sli_key="plain"}, "sli", "plain", "", "")');
 
+// `annotation` serves a consumer's own rule: its description reads the given days
+// node, and its data adds that node's hour/minute companions and the SLI nodes, but no
+// LASTS of its own.
+local ext = sloRule.annotation(ds, [fixtures.plain], {}, '6h', 300, 'DAYS');
+assert std.length(std.findSubstr('$values.DAYS }}', ext.description)) == 1;
+assert std.length(std.findSubstr('LASTS', ext.description)) == 0;
+assert [d.refId for d in ext.data] == ['DAYS_H', 'DAYS_M', sloRule.sliQueryRef, sloRule.sliRef] : [d.refId for d in ext.data];
+
+// Recording the 30-day bad count is opt-in (`recorded_events.bad_metric`), so a
+// consumer that records it itself never gets a second rule writing the same series.
+local br = sloRule.defaults.burn_rate;
+local withEvents = br { recorded_events:: { metric: 'm', interval: '1h', lookback: '2h' } };
+assert std.length(withEvents.recording_group([fixtures.plain]).rules) == 1;
+local withBad = br { recorded_events:: { metric: 'm', bad_metric: 'b', interval: '1h', lookback: '2h' } };
+assert [r.record for r in withBad.recording_group([fixtures.plain]).rules] == ['m', 'b'];
+
 // The dashboard link: Grafana's own URL, the UID, the tier's window, the SLI's panel
 // and the consumer's extra parameters.
 local linked = sloRule.rule(ds, 'folder', [fixtures.plain { dashboard_panel_id: 7 }], sloRule.defaults.burn_rate.tiers[0], {
