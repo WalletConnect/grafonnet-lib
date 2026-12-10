@@ -100,7 +100,8 @@
     local o = $.defaults + opts;
     local long = $.allowance(o.budget_usd, tier.burn, tier.long_hours);
     local short = $.allowance(o.budget_usd, tier.burn, tier.short_hours);
-    local spent(ref) = '{{ with $values.%s }}{{ printf "%%.2f" .Value }}{{ else }}?{{ end }}' % ref;
+    local number(ref, decimals) = '{{ with $values.%s }}{{ printf "%%.%df" .Value }}{{ else }}?{{ end }}' % [ref, decimals];
+    local spent(ref) = number(ref, 2);
     {
       name: '%s - Cost %s' % [o.name_prefix, tier.name],
       rule_group: o.group,
@@ -120,22 +121,20 @@
       },
       annotations: {
         summary: '%s - Cost %s: $%s in %dh (limit $%.2f)' % [o.name_prefix, tier.name, spent('LS'), tier.long_hours, long],
-        description: (
-          'The AWS account spent $%(spent)s in the %(long)dh ending %(settle)dh ago, against $%(long_allow).2f allowed ' +
-          'at %(burn)gx the pace of its $%(budget)g/month budget, and $%(short_spent)s in the last %(short)dh of that ' +
-          '(limit $%(short_allow).2f). The window ends %(settle)dh back because Cost Explorer reports late. ' +
-          'Find the line that moved in Cost Explorer: group by usage type, hourly, this account.'
-        ) % {
-          spent: spent('LS'),
-          short_spent: spent('SS'),
-          long: tier.long_hours,
-          short: tier.short_hours,
-          settle: $.settle_hours,
-          long_allow: long,
-          short_allow: short,
-          burn: tier.burn,
-          budget: o.budget_usd,
-        },
+        // Same shape as the SLO alerts (slo/rule.libsonnet): when the budget runs
+        // out, then the measured hourly spend against the budget's hourly pace.
+        description: std.join('\n', [
+          '%(days)s days until SLO violation: AWS spend' % { days: number('DAYS', 1) },
+          '',
+          'SLI: $%(rate)s/h over the %(long)dh ending %(settle)dh ago' % {
+            rate: number('RATE', 2),
+            long: tier.long_hours,
+            settle: $.settle_hours,
+          },
+          'SLO: $%(pace).2f/h ($%(budget)g/month)' % { pace: o.budget_usd / $.month_hours, budget: o.budget_usd },
+          '',
+          'Cost Explorer: group by usage type, hourly, this account.',
+        ]),
       },
       data: [
         query('L', o, tier.long_hours),
@@ -146,6 +145,11 @@
           type: 'math',
           expression: '$LS > %f && $SS > %f' % [long, short],
         }),
+        // For the description only. Dollars per hour over the long window, and how many
+        // days a full month's budget lasts at that rate. LS exceeds the tier's allowance
+        // whenever this fires, so neither divides by 0.
+        expression('RATE', { type: 'math', expression: '$LS / %d' % tier.long_hours }),
+        expression('DAYS', { type: 'math', expression: '%.10g / $LS' % (o.budget_usd * tier.long_hours / 24) }),
       ],
     },
 

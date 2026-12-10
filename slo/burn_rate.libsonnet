@@ -70,6 +70,11 @@
    *               default. See `tiers_for` — a loose objective is mathematically
    *               unable to trip the faster tiers, so it must opt out explicitly
    *               rather than be dropped silently.
+   *   name        OPTIONAL readable name for the alert text ("RPC Chain Latency").
+   *               Defaults to the key in title case, with known acronyms upper-cased.
+   *   threshold   OPTIONAL text after both percentages in the alert, for an SLI whose
+   *               good event is "under a threshold" ("< 500ms" gives
+   *               "SLO: 95% < 500ms"). A Grafana template, so it may read a label.
    */
 
   // The recommended tiers from the workbook's table for a 30-day budget, with
@@ -445,6 +450,33 @@
     $.budget_events(sli),
     $.decimal(30 * 86400 / window_seconds),
   ]),
+
+  /**
+   * The SLI as MEASURED over `window`: the percent of events that were good,
+   * `100 * (1 - bad / events)`. This is the number an alert prints next to the
+   * objective, so a reader compares "SLI: 91.2%" against "SLO: 95%" directly.
+   *
+   * Measured, not derived from the burn. `1 - burn x (1 - objective)` gives the same
+   * number only when the window's traffic is a proportional slice of the month, which
+   * is exactly what a quiet dimension's short window is not (see the header).
+   *
+   * Tagged with `sli` ONLY — not `objective`, and not `decorate`. The alert reads this
+   * through `$values`, and Grafana attaches a captured value to an alert instance when
+   * the capture's labels are a SUBSET of the instance's, so the SLI key plus the SLI's
+   * own `by` labels are enough to land on the right instance. Skipping `decorate`
+   * matters: on a per-chain SLI it is one `label_replace` per chain, and repeating it
+   * here would roughly double a rule that is already near Amazon Managed Grafana's
+   * payload limit.
+   *
+   * A dimension with no events in the window divides by zero and yields NaN or nothing;
+   * neither can be on a firing instance, which needs bad events in the same window.
+   */
+  measured_pct(sli, window)::
+    'label_replace(100 * (1 - %s / (%s)), "sli", "%s", "", "")' % [
+      $.bad_count(sli, window),
+      sli.events(window),
+      sli.key,
+    ],
 
   /**
    * Percent of the 30-day error budget still unspent: 100% is a clean month, 0% is

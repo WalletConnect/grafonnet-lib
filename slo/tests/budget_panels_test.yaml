@@ -125,3 +125,38 @@ tests:
       - eval_time: 216m
         alertname: PANEL_REMAINING_AT_ZERO_fast
         exp_alerts: []
+
+  # THE MEASURED SLI the alert description prints next to the objective: the percent of
+  # events in the tier's long window that were good. 180 bad of 720 in the hour is 75.0%,
+  # and must be exactly that, not a figure derived from the burn and the objective.
+  #
+  # Labels are `sli` and the SLI's own `by` labels ONLY: Grafana attaches this value to an
+  # alert instance by label subset, and an `objective` or `decorate` label here would only
+  # cost rule size.
+  - name: measured SLI is the good share of the long window
+    interval: 1m
+    input_series:
+      - series: 'budget_probe_total'
+        values: '0+12x216'
+      - series: 'budget_probe_bad_total'
+        values: '0+3x216'
+      - series: 'fixture_route_good_total{route="/a"}'
+        values: '0+9x216'
+      - series: 'fixture_route_bad_total{route="/a"}'
+        values: '0+1x216'
+    alert_rule_test:
+      - eval_time: 200m
+        alertname: MEASURED_SLI_fast
+        exp_alerts:
+          - exp_labels:
+              sli: budget-probe
+            exp_annotations:
+              value: '75.0'
+      - eval_time: 200m
+        alertname: MEASURED_SLI_BY_ROUTE_fast
+        exp_alerts:
+          - exp_labels:
+              sli: by-route
+              route: /a
+            exp_annotations:
+              value: '90.0'

@@ -33,8 +33,25 @@ window. Everything here counts events against a budget; nothing takes a rate.
   bad(w):: 'sum(increase(http_requests_total{code=~"5.."}[%s]))' % w,
   events(w):: 'sum(increase(http_requests_total[%s]))' % w,
   // tiers: ['budget'],               // optional; see "Loose objectives" below
+  // name: 'API Availability',        // optional; defaults to the key in title case
+  // threshold: '< 500ms',            // optional; printed after the SLI and SLO percents
 }
 ```
+
+Each alert's description is a few short lines, e.g.:
+
+```
+2.1 days until SLO violation: RPC Chain Latency on Gnosis Chain Mainnet (eip155:100)
+
+SLI: 89.2% < 500ms
+SLO: 95% < 500ms
+
+Dashboard: SLIs row at 3d, then that chain's row under Chain RPC Router.
+```
+
+The days are how long a full 30-day budget lasts at the burn seen over the tier's long
+window. The SLI is measured over that same window (`burn_rate.measured_pct`), by an extra
+instant query in each rule.
 
 `bad` and `events` **must aggregate identically** — same `by` labels — because they are
 divided and `and`-ed, and a mismatch silently drops every series.
@@ -52,7 +69,7 @@ local slis      = import 'slis.libsonnet';
     name_prefix:    vars.envCapitalized,
     labels:         vars.labels,
     priority_label: 'og_priority',        // default 'priority'
-    dimension_hint: 'Any chain_id label on this instance names the chain that is burning.',
+    dimension_template: '{{ if $labels.chain_id }} on chain {{ $labels.chain_id }}{{ end }}',
     dashboard_hint: "then that chain's row under Chain RPC Router.",
   }),
 }

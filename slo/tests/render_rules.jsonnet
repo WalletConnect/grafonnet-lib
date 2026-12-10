@@ -73,6 +73,18 @@ local panelGroup(tier) = {
       alert: 'PANEL_REMAINING_AT_MINUS_100_%s' % tier.key,
       expr: 'abs(%s + 100) < 10' % burnRate.budget_remaining_pct(probe),
     },
+    // The measured SLI the alert description prints (`measured_pct`), over the tier's
+    // long window, with the value as an annotation so a case can pin the number.
+    {
+      alert: 'MEASURED_SLI_%s' % tier.key,
+      expr: burnRate.measured_pct(probe, tier.long),
+      annotations: { value: '{{ printf "%.1f" $value }}' },
+    },
+    {
+      alert: 'MEASURED_SLI_BY_ROUTE_%s' % tier.key,
+      expr: burnRate.measured_pct(fixtures.byRoute, tier.long),
+      annotations: { value: '{{ printf "%.1f" $value }}' },
+    },
   ],
 };
 

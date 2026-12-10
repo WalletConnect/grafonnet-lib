@@ -45,25 +45,58 @@ assert std.all([r.exec_err_state == 'OK' for r in rules]) :
        'slo/rule.libsonnet: burn-rate rules must not alert on evaluation errors; ' +
        'monitor rule health via grafana_alerting_rule_evaluation_failures_total instead.';
 
-// The description states the burn the alert OBSERVED, not only the tier threshold —
-// a slow-burn tier reading "1x, exhausts the month in 30 days" was taken as harmless
-// while the budget was really going 1.3x. Both numbers are math nodes over `B`; each
-// rule must carry them, reference them, and keep `C` as the condition.
+// The description is short lines, not prose: how long the budget lasts at the burn the
+// alert OBSERVED, then the measured SLI against the objective. A slow-burn tier reading
+// "1x, exhausts the month in 30 days" was once taken as harmless while the budget was
+// really going 1.3x, so the days must come from the observed burn (LASTS, a math node
+// over `B`) and the SLI from a measurement (SLI, a reduce over the SLIQ query), with
+// `C` still the condition.
 local refs(r) = [d.refId for d in r.data];
 assert std.all([
-  std.member(refs(r), sloRule.paceRef) && std.member(refs(r), sloRule.lastsRef) && r.condition == 'C'
+  std.member(refs(r), sloRule.lastsRef) && std.member(refs(r), sloRule.sliRef) &&
+  std.member(refs(r), sloRule.sliQueryRef) && r.condition == 'C'
   for r in rules
-]) : 'slo/rule.libsonnet: every burn-rate rule needs the PACE and LASTS math nodes, with C as the condition.';
+]) : 'slo/rule.libsonnet: every burn-rate rule needs the LASTS, SLIQ and SLI nodes, with C as the condition.';
 assert std.all([
-  std.length(std.findSubstr('$values.' + sloRule.paceRef, r.annotations.description)) == 1 &&
-  std.length(std.findSubstr('$values.' + sloRule.lastsRef, r.annotations.description)) == 1
+  local lines = std.split(r.annotations.description, '\n');
+  std.startsWith(lines[0], '{{ with $values.%s }}' % sloRule.lastsRef) &&
+  std.length(std.findSubstr(' days until SLO violation: ', lines[0])) == 1 &&
+  lines[1] == '' &&
+  std.startsWith(lines[2], 'SLI: ') && std.length(std.findSubstr('$values.' + sloRule.sliRef, lines[2])) > 0 &&
+  std.startsWith(lines[3], 'SLO: ')
   for r in rules
-]) : 'slo/rule.libsonnet: the description must print the observed pace and how long a budget lasts.';
-// 3d at 1x is 10% of the month: PACE divides by 10, LASTS is 300 / B.
-local slow = [r for r in rules if std.endsWith(r.name, 'error budget depleting (latency)') || r.labels.long_window == '3d'][0];
-local mathOf(r, ref) = [d.model.expression for d in r.data if d.refId == ref][0];
-assert mathOf(slow, sloRule.paceRef) == '$B / 10' : mathOf(slow, sloRule.paceRef);
-assert mathOf(slow, sloRule.lastsRef) == '300 / $B' : mathOf(slow, sloRule.lastsRef);
+]) : 'slo/rule.libsonnet: the description must open with the days left, then the SLI and SLO lines.';
+// 3d at 1x is 10% of the month, so a full budget lasts 300 / B days.
+local slow = [r for r in rules if r.labels.long_window == '3d'][0];
+local node(r, ref) = [d for d in r.data if d.refId == ref][0];
+assert node(slow, sloRule.lastsRef).model.expression == '300 / $B' : node(slow, sloRule.lastsRef).model.expression;
+// The SLI query is the measured ratio over the LONG window, tagged with `sli` only (see
+// burn_rate.measured_pct), reduced to one number so Grafana captures it.
+assert std.length(std.findSubstr('[3d]', node(slow, sloRule.sliQueryRef).model.expr)) > 0;
+assert std.length(std.findSubstr('"objective"', node(slow, sloRule.sliQueryRef).model.expr)) == 0;
+assert node(slow, sloRule.sliQueryRef).model.instant;
+assert node(slow, sloRule.sliRef).model.type == 'reduce' && node(slow, sloRule.sliRef).model.expression == sloRule.sliQueryRef;
+
+// Per-SLI text, chosen by the `sli` label: a default name from the key, the objective
+// without float noise, the SLI one decimal finer than it, and an optional threshold.
+assert sloRule.sliName({ key: 'rpc-chain-latency' }) == 'RPC Chain Latency';
+assert sloRule.sliName({ key: 'x', name: 'Custom' }) == 'Custom';
+assert sloRule.objectivePct({ objective: 0.9999 }) == '99.99';
+assert sloRule.objectiveDecimals({ objective: 0.95 }) == 0;
+local single = sloRule.rule(ds, 'folder', [fixtures.plain { threshold: '< 500ms' }], sloRule.defaults.burn_rate.tiers[0], {
+  dimension_template: ' on {{ $labels.route }}',
+  dashboard_hint: '',
+});
+local expected = std.join('\n', [
+  '{{ with $values.LASTS }}{{ printf "%.1f" .Value }}{{ else }}?{{ end }} days until SLO violation: Plain on {{ $labels.route }}',
+  '',
+  'SLI: {{ with $values.SLI }}{{ printf "%.1f" .Value }}{{ else }}?{{ end }}% < 500ms',
+  'SLO: 99% < 500ms',
+]);
+assert single.annotations.description == expected : single.annotations.description;
+local multi = [r for r in rules if r.labels.long_window == '1h'][0].annotations.description;
+assert std.length(std.findSubstr('{{ if eq $labels.sli "plain" }}Plain{{ else if eq $labels.sli "by-route" }}By Route', multi)) == 1 : multi;
+assert std.endsWith(multi, '\n\nDashboard: SLIs row at 1h, then the per-route panel.') : multi;
 
 {
   groups: groups,
