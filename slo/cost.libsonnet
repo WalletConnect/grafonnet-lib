@@ -1,3 +1,5 @@
+local sloRule = import 'rule.libsonnet';
+
 {
   /**
    * Multiwindow, multi-burn-rate alerting on a service's WHOLE AWS bill against a
@@ -124,7 +126,7 @@
         // Same shape as the SLO alerts (slo/rule.libsonnet): when the budget runs
         // out, then the measured hourly spend against the budget's hourly pace.
         description: std.join('\n', [
-          '%(days)s days until SLO violation: AWS spend' % { days: number('DAYS', 1) },
+          '%s: AWS spend' % sloRule.untilViolation('DAYS', labelled = false),
           '',
           'SLI: $%(rate)s/h over the %(long)dh ending %(settle)dh ago' % {
             rate: number('RATE', 2),
@@ -150,7 +152,7 @@
         // whenever this fires, so neither divides by 0.
         expression('RATE', { type: 'math', expression: '$LS / %d' % tier.long_hours }),
         expression('DAYS', { type: 'math', expression: '%.10g / $LS' % (o.budget_usd * tier.long_hours / 24) }),
-      ],
+      ] + sloRule.unitNodes('DAYS'),
     },
 
   /**

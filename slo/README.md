@@ -43,15 +43,21 @@ Each alert's description is a few short lines, e.g.:
 ```
 2.1 days until SLO violation: RPC Chain Latency on Gnosis Chain Mainnet (eip155:100)
 
-SLI: 89.2% < 500ms
+SLI: 95.42% < 500ms
 SLO: 95% < 500ms
 
-Dashboard: SLIs row at 3d, then that chain's row under Chain RPC Router.
+Dashboard: https://<grafana>/d/blockchainapi-prod?from=now-3d&to=now&var-chain=eip155%3A100
 ```
 
-The days are how long a full 30-day budget lasts at the burn seen over the tier's long
-window. The SLI is measured over that same window (`burn_rate.measured_pct`), by an extra
-instant query in each rule.
+- The SLI is over the trailing 30 days, the window the SLO is judged on
+  (`burn_rate.sli_30d_pct`, read from the recording rules when `recorded_events` is set).
+  Below the objective, the first line is `SLO is being violated: …`.
+- The time is in days, hours or minutes. By default it is how long a full 30-day budget
+  lasts at the burn over the tier's long window; set `days_until_violation` to supply your
+  own PromQL (e.g. budget left ÷ current burn).
+- The dashboard line appears when `dashboard_uid` is set. The link is built from
+  Grafana's `externalURL`, opens the SLI's `dashboard_panel_id` if it has one, and appends
+  `dashboard_query` (a template, e.g. a `var-` parameter from `$labels`).
 
 `bad` and `events` **must aggregate identically** — same `by` labels — because they are
 divided and `and`-ed, and a mismatch silently drops every series.
@@ -70,7 +76,7 @@ local slis      = import 'slis.libsonnet';
     labels:         vars.labels,
     priority_label: 'og_priority',        // default 'priority'
     dimension_template: '{{ if $labels.chain_id }} on chain {{ $labels.chain_id }}{{ end }}',
-    dashboard_hint: "then that chain's row under Chain RPC Router.",
+    dashboard_uid:  'blockchainapi-' + vars.environment,
   }),
 }
 

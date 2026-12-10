@@ -17,10 +17,14 @@
  *
  *   2.1 days until SLO violation: RPC Chain Latency on Gnosis Chain Mainnet (eip155:100)
  *
- *   SLI: 89.2% < 500ms
+ *   SLI: 95.42% < 500ms
  *   SLO: 95% < 500ms
  *
- *   Dashboard: SLIs row at 3d, then that chain's row under Chain RPC Router.
+ *   Dashboard: https://<grafana>/d/<uid>?from=now-3d&to=now
+ *
+ * The SLI is over the trailing 30 days. Below the objective, the first line reads
+ * "SLO is being violated: RPC Chain Latency on …"; under a day, the time is in hours or
+ * minutes.
  *
  * USAGE
  *
@@ -32,7 +36,7 @@
  *     labels:         vars.labels,
  *     priority_label: 'og_priority',
  *     dimension_template: '{{ if $labels.chain_id }} on chain {{ $labels.chain_id }}{{ end }}',
- *     dashboard_hint: "then that chain's row under Chain RPC Router.",
+ *     dashboard_uid:  'blockchainapi-' + vars.environment,
  *   })
  *
  * The result is a list of rule groups, so a consumer aggregating groups from several
@@ -95,19 +99,15 @@ local defaultBurnRate = import 'burn_rate.libsonnet';
     // alert_rule.libsonnet builds between the query (`A`) and the threshold (`C`), so
     // it is the one carrying the expression's value.
     //
-    // Guarded with `with`, because `$values` is empty whenever the rule captured
-    // nothing (NoData, or an evaluation error) and a bare `.Value` would render the
-    // same class of garbage this replaces.
-    //
-    // Interpolated into the annotation formats as `%(pct)s`: jsonnet's `%` substitutes
-    // values without rescanning them, so the `%.1f` inside needs no escaping.
-    local budgetPct = '{{ with $values.B }}{{ printf "%.1f" .Value }}{{ else }}?{{ end }}';
-    // How long a full 30-day budget lasts at the burn the alert actually SAW, as
-    // opposed to the tier's threshold — a slow-burn tier fires at 1x but may really be
-    // burning at 3x. Grafana annotation templates cannot do arithmetic, so this is a
-    // server-side math expression over `B` (see `lastsNode`), read back through
-    // `$values` exactly like `budgetPct`.
-    local lasts = '{{ with $values.%s }}{{ printf "%%.1f" .Value }}{{ else }}?{{ end }}' % $.lastsRef;
+    // Guarded, because a refId that captured nothing (NoData, an evaluation error, or
+    // no series for this instance) is absent from `$values`. Not with `with`: `$values`
+    // maps to a STRUCT, so a missing key yields the zero struct, which `with` treats as
+    // present and prints as 0. A real capture of these rules always carries labels (at
+    // least `sli`), so `.Labels` is the test. See `captured`.
+    local budgetPct = $.captured('B', '{{ printf "%.1f" .Value }}', '?');
+    // How long until the SLO is violated, from the `LASTS` node (see `lastsNodes`), in
+    // days, hours or minutes, whichever reads best.
+    local untilViolation = $.untilViolation($.lastsRef);
     // The rule unions every SLI in the tier, so anything that differs per SLI (its name,
     // objective, threshold, how many decimals its percentages need) is chosen inside the
     // template by the instance's `sli` label.
@@ -120,11 +120,10 @@ local defaultBurnRate = import 'burn_rate.libsonnet';
       ]) + '{{ end }}';
     local threshold(s) = if std.objectHas(s, 'threshold') then ' ' + s.threshold else '';
     local sliLine(s) =
-      '{{ with $values.%s }}{{ printf "%%.%df" .Value }}{{ else }}?{{ end }}%%%s' % [
-        $.sliRef,
-        $.objectiveDecimals(s) + 1,
-        threshold(s),
-      ];
+      // Two decimals finer than the objective, so a value just under it never rounds
+      // up to read as meeting it.
+      $.captured($.sliRef, '{{ printf "%%.%df" .Value }}' % ($.objectiveDecimals(s) + 2), '?') +
+      '%' + threshold(s);
     local sloLine(s) = '%s%%%s' % [$.objectivePct(s), threshold(s)];
     // Instant, not range: the burn windows live inside the expression, so evaluating it
     // once per rule run is all the `Last` reducer can use. See instant_query.
@@ -167,17 +166,21 @@ local defaultBurnRate = import 'burn_rate.libsonnet';
           long: tier.long,
           long_pct: burnRate.budget_pct(tier, tier.long_seconds),
         },
-        // Short lines, not prose: when the budget runs out, what is burning, then the
-        // measured SLI against its objective. Real newlines, which Grafana and incident.io
-        // both keep in a plain-text description.
+        // Short lines, not prose: when the SLO will be violated (or that it is), what is
+        // burning, then the 30-day SLI against its objective. Real newlines, which
+        // Grafana and incident.io both keep in a plain-text description.
         description: std.join('\n', [
-          '%s days until SLO violation: %s%s' % [lasts, perSli($.sliName), o.dimension_template],
+          // Below its objective over the trailing 30 days, the SLO is being violated
+          // whatever the burn says, so that comes first.
+          '{{ $objective := 0.0 }}%(setObjective)s{{ $violated := false }}' % { setObjective: perSli(function(s) '{{ $objective = %s }}' % $.objectiveFloat(s)) } +
+          $.captured($.sliRef, '{{ if lt .Value $objective }}{{ $violated = true }}{{ end }}', '') +
+          '{{ if $violated }}SLO is being violated{{ else }}%s{{ end }}: %s%s' % [untilViolation, perSli($.sliName), o.dimension_template],
           '',
           'SLI: ' + perSli(sliLine),
           'SLO: ' + perSli(sloLine),
         ] + (
-          if o.dashboard_hint == '' then []
-          else ['', 'Dashboard: SLIs row at %s, %s' % [tier.long, o.dashboard_hint]]
+          if o.dashboard_uid == '' then []
+          else ['', 'Dashboard: ' + $.dashboardUrl(o, tier, perSli)]
         )),
       },
       no_data_state = alertRule.noDataStates.OK,
@@ -194,76 +197,158 @@ local defaultBurnRate = import 'burn_rate.libsonnet';
       // the monitoring stack rather than whoever is on call for the service.
       exec_err_state = alertRule.execErrStates.OK,
     ));
-    built { data+: [$.lastsNode(tier)] + $.measuredNodes(ds, burnRate, covered, tier) },
+    built { data+: $.lastsNodes(ds, o, covered, tier) + $.measuredNodes(ds, burnRate, covered, tier) },
 
-  /** refId of the math node holding how many days a full 30-day budget lasts at the observed burn. */
+  /** refId of the node holding how many days are left until the SLO is violated. */
   lastsRef:: 'LASTS',
+  /** The same in hours and in minutes, for the annotation's choice of unit. */
+  lastsHoursRef:: 'LASTS_H',
+  lastsMinutesRef:: 'LASTS_M',
+  /** refId of the consumer's days-until-violation query, when `days_until_violation` is set. */
+  lastsQueryRef:: 'LASTSQ',
+  /** `sli` label of the placeholder series in each annotation-only query. */
+  placeholderSli:: '__none__',
   /** refId of the query holding the measured SLI, and of the reduce node over it. */
   sliQueryRef:: 'SLIQ',
   sliRef:: 'SLI',
 
   /**
-   * A Grafana math expression over `B` (percent of the 30-day budget spent in the long
-   * window): how many days a full budget lasts at the burn observed in that window.
+   * "2.1 days until SLO violation", "5.3 hours …" or "40 minutes …", from three nodes
+   * holding the same duration in days, hours and minutes. Grafana annotation templates
+   * cannot do arithmetic (and `humanizeDuration` prints "2d 2h 24m 0s"), so the unit
+   * conversions are math nodes and the template only picks one. Zero or less means the
+   * budget is already spent: "SLO is being violated".
+   *
+   * `hours` and `minutes` are `<days>_H` and `<days>_M` (see `unitNodes`). `labelled`
+   * guards on the capture having labels (see `captured`); cost.libsonnet turns it off,
+   * since a CloudWatch total may carry none.
+   */
+  untilViolation(days, labelled = true)::
+    local hours = days + '_H';
+    local minutes = days + '_M';
+    local pick =
+      ('{{ if ge .Value 1.0 }}{{ printf "%%.1f days" .Value }} until SLO violation' +
+       '{{ else if ge .Value %(hour)s }}{{ with $values.%(h)s }}{{ printf "%%.1f hours" .Value }}{{ end }} until SLO violation' +
+       '{{ else if gt .Value 0.0 }}{{ with $values.%(m)s }}{{ printf "%%.0f minutes" .Value }}{{ end }} until SLO violation' +
+       '{{ else }}SLO is being violated{{ end }}') % { h: hours, m: minutes, hour: '%.17g' % (1 / 24) };
+    if labelled then $.captured(days, pick, '? until SLO violation')
+    else '{{ with $values.%s }}%s{{ end }}' % [days, pick],
+
+  /**
+   * `present` with `.` set to `$values.<ref>` when this instance captured that refId,
+   * `missing` when not. `$values` maps to a struct, so a missing refId is the zero
+   * struct rather than nothing, and `with` alone cannot tell; a capture from these
+   * rules always has labels, so an empty label set means missing.
+   */
+  captured(ref, present, missing)::
+    '{{ with $values.%s }}{{ if .Labels }}%s{{ else }}%s{{ end }}{{ end }}' % [ref, present, missing],
+
+  /** Math nodes converting the `days` node to hours and minutes, for `untilViolation`. */
+  unitNodes(days):: [
+    $.mathNode(days + '_H', '$%s * 24' % days),
+    $.mathNode(days + '_M', '$%s * 1440' % days),
+  ],
+
+  mathNode(ref, expression):: {
+    refId: ref,
+    queryType: '',
+    relativeTimeRange: { from: 0, to: 0 },
+    datasourceUid: '__expr__',
+    model: {
+      refId: ref,
+      type: 'math',
+      datasource: { type: '__expr__', uid: '__expr__' },
+      expression: expression,
+    },
+  },
+
+  /**
+   * The nodes behind "N days until SLO violation".
+   *
+   * By default a math expression over `B` (percent of the 30-day budget spent in the
+   * long window): how many days a full budget lasts at the burn observed in that window.
    *
    *   pace  = B / (percent spent in the long window at exactly 1x)
    *   LASTS = 30 / pace, folded into one constant so it is a single division
    *
-   * It does not feed the condition, which stays `C`. B is above the tier's threshold
-   * whenever a series exists, so it never divides by 0.
+   * B is above the tier's threshold whenever a series exists, so it never divides by 0.
+   *
+   * With `days_until_violation` set, the consumer's own PromQL instead (say, the budget
+   * left over the trailing 30 days divided by the burn over the last 6h), queried
+   * instantly per SLI and reduced into `LASTS`. Tagged with `sli` the same way as the
+   * measured SLI, so Grafana attaches it to the instance by label subset.
+   *
+   * Neither feeds the condition, which stays `C`.
    */
-  lastsNode(tier)::
+  lastsNodes(ds, o, slis, tier)::
     local onePacePct = 100 * tier.long_seconds / (30 * 86400);
-    {
-      refId: $.lastsRef,
-      queryType: '',
-      relativeTimeRange: { from: 0, to: 0 },
-      datasourceUid: '__expr__',
-      model: {
-        refId: $.lastsRef,
-        type: 'math',
-        datasource: { type: '__expr__', uid: '__expr__' },
-        expression: '%.10g / $B' % (30 * onePacePct),
-      },
-    },
+    (
+      if o.days_until_violation == null then [
+        $.mathNode($.lastsRef, '%.10g / $B' % (30 * onePacePct)),
+      ] else [
+        $.instantNode(ds, $.lastsQueryRef, tier, std.join('\n  or\n', [
+          'label_replace(%s, "sli", "%s", "", "")' % [o.days_until_violation(s, tier), s.key]
+          for s in slis
+        ])),
+        $.reduceNode($.lastsRef, $.lastsQueryRef),
+      ]
+    ) + $.unitNodes($.lastsRef),
 
   /**
-   * The measured SLI over the tier's long window (burn_rate.measured_pct), for the
-   * annotation only: an instant query and a `Last` reduce, since Grafana only captures
-   * single-number frames into `$values`.
-   *
-   * Safe to add beside the condition. Grafana turns the whole evaluation into NoData
-   * when ANY query returns nothing, but this one has a series for every dimension with
-   * bad events in the long window, which is every dimension that can fire.
+   * An instant Prometheus query feeding the annotation only. It always returns a series:
+   * Grafana makes the WHOLE evaluation NoData when any query comes back empty, which
+   * would silence a firing alert over a missing annotation number. The placeholder's
+   * `sli` matches no SLI, so it never attaches to an instance.
+   */
+  instantNode(ds, ref, tier, expr):: {
+    refId: ref,
+    queryType: '',
+    relativeTimeRange: { from: tier.interval_seconds, to: 0 },
+    datasourceUid: ds.prometheus_uid,
+    model: {
+      refId: ref,
+      expr: '%s\n  or\nlabel_replace(vector(NaN), "sli", "%s", "", "")' % [expr, $.placeholderSli],
+      instant: true,
+      range: false,
+      interval: '',
+      legendFormat: '',
+    },
+  },
+
+  reduceNode(ref, of):: {
+    refId: ref,
+    queryType: '',
+    relativeTimeRange: { from: 0, to: 0 },
+    datasourceUid: '__expr__',
+    model: {
+      refId: ref,
+      type: 'reduce',
+      reducer: 'last',
+      expression: of,
+      datasource: { type: '__expr__', uid: '__expr__' },
+    },
+  },
+
+  /**
+   * The dashboard link: `{{ externalURL }}` (Grafana's own root URL, a template
+   * function Grafana provides to annotations) + `/d/<dashboard_uid>`, over the tier's
+   * long window, opened on the SLI's panel when the SLI names one
+   * (`dashboard_panel_id`), plus `dashboard_query` (a template, e.g. a `var-chain`
+   * parameter from `$labels`).
+   */
+  dashboardUrl(o, tier, perSli)::
+    local panels = perSli(function(s) if std.objectHas(s, 'dashboard_panel_id') then '&viewPanel=%d' % s.dashboard_panel_id else '');
+    '{{ externalURL }}/d/%s?from=now-%s&to=now%s%s' % [o.dashboard_uid, tier.long, panels, o.dashboard_query],
+
+  /**
+   * The SLI over the trailing 30 days (burn_rate.sli_30d_pct), the window the SLO is
+   * judged on, for the annotation only: an instant query and a `Last` reduce, since
+   * Grafana only captures single-number frames into `$values`. See `instantNode` for
+   * why it can never make the evaluation NoData.
    */
   measuredNodes(ds, burnRate, slis, tier):: [
-    {
-      refId: $.sliQueryRef,
-      queryType: '',
-      relativeTimeRange: { from: tier.interval_seconds, to: 0 },
-      datasourceUid: ds.prometheus_uid,
-      model: {
-        refId: $.sliQueryRef,
-        expr: std.join('\n  or\n', [burnRate.measured_pct(s, tier.long) for s in slis]),
-        instant: true,
-        range: false,
-        interval: '',
-        legendFormat: '',
-      },
-    },
-    {
-      refId: $.sliRef,
-      queryType: '',
-      relativeTimeRange: { from: 0, to: 0 },
-      datasourceUid: '__expr__',
-      model: {
-        refId: $.sliRef,
-        type: 'reduce',
-        reducer: 'last',
-        expression: $.sliQueryRef,
-        datasource: { type: '__expr__', uid: '__expr__' },
-      },
-    },
+    $.instantNode(ds, $.sliQueryRef, tier, std.join('\n  or\n', [burnRate.sli_30d_pct(s) for s in slis])),
+    $.reduceNode($.sliRef, $.sliQueryRef),
   ],
 
   /** The SLI's readable name: its `name`, else its key in title case. */
@@ -276,7 +361,12 @@ local defaultBurnRate = import 'burn_rate.libsonnet';
   /** The objective as a percentage, without float noise: 0.999 is "99.9". */
   objectivePct(sli):: '%g' % (100 * sli.objective),
 
-  /** Decimal places in `objectivePct`; the measured SLI is printed with one more. */
+  /** The objective percent as a template float literal ("95.0"), for `lt`. */
+  objectiveFloat(sli)::
+    local p = $.objectivePct(sli);
+    if std.length(std.findSubstr('.', p)) == 0 then p + '.0' else p,
+
+  /** Decimal places in `objectivePct`; the measured SLI is printed with two more. */
   objectiveDecimals(sli)::
     local parts = std.split($.objectivePct(sli), '.');
     if std.length(parts) == 1 then 0 else std.length(parts[1]),
@@ -316,11 +406,27 @@ local defaultBurnRate = import 'burn_rate.libsonnet';
      * dimension is `dimension_template`'s job. Kept so existing callers still evaluate.
      */
     dimension_hint: '',
+    /** No longer rendered; see `dashboard_uid`. Kept so existing callers still evaluate. */
+    dashboard_hint: '',
     /**
-     * How the description's last line, "Dashboard: SLIs row at <window>, ...", ends.
-     * Empty drops the line.
+     * UID of the dashboard the description links to ("Dashboard: https://…/d/<uid>?…").
+     * Empty drops the line. An SLI may set `dashboard_panel_id` to open its panel.
      */
-    dashboard_hint: 'then the per-dimension panel for that indicator.',
+    dashboard_uid: '',
+    /**
+     * Extra query parameters for that link, starting with `&`. A Grafana template, so it
+     * can carry the burning dimension, e.g.
+     * `'{{ if $labels.chain_id }}&var-chain={{ $labels.chain_id | urlquery }}{{ end }}'`.
+     */
+    dashboard_query: '',
+    /**
+     * Optional `function(sli, tier)` returning PromQL for the days left until `sli`
+     * violates its SLO, per dimension (aggregated like `sli.bad`). It must return a
+     * series for every dimension that can fire: Grafana makes the whole evaluation
+     * NoData when any query is empty. Null keeps the default, how long a full 30-day
+     * budget lasts at the burn over the tier's long window (see `lastsNodes`).
+     */
+    days_until_violation: null,
     /**
      * The burn_rate module. Overridable so a consumer can retune the tier table
      * (`defaultBurnRate + { tiers:: [...] }`) without forking this file, and so the

@@ -329,6 +329,26 @@
    */
   recorded_events:: null,
 
+  /**
+   * Where `recording_group` records each SLI's 30-day bad count:
+   * `recorded_events.bad_metric`, default `slo:bad:increase30d`.
+   */
+  recorded_bad_metric:: std.get($.recorded_events, 'bad_metric', 'slo:bad:increase30d'),
+
+  /**
+   * The 30-day bad count, from the recording rule when `recorded_events` is set. Unlike
+   * `events_30d` there is no fallback: it only feeds the SLI an alert PRINTS (see
+   * `sli_30d_pct`), never a condition, so a missing recording shows as "?" rather than
+   * costing a live 30-day scan on every evaluation.
+   */
+  bad_30d(sli)::
+    if $.recorded_events == null then $.bad_count(sli, '30d')
+    else 'max without (sli) (last_over_time(%s{sli="%s"}[%s]))' % [
+      $.recorded_bad_metric,
+      sli.key,
+      $.recorded_events.lookback,
+    ],
+
   events_30d(sli)::
     if $.recorded_events == null then sli.events('30d')
     else 'max without (sli) (last_over_time(%s{sli="%s"}[%s]))' % [
@@ -351,14 +371,22 @@
     {
       name: name,
       interval: $.recorded_events.interval,
-      rules: [
-        {
-          record: $.recorded_events.metric,
-          expr: sli.events('30d'),
-          labels: { sli: sli.key },
-        }
+      rules: std.flattenArrays([
+        [
+          {
+            record: $.recorded_events.metric,
+            expr: sli.events('30d'),
+            labels: { sli: sli.key },
+          },
+          // The 30-day BAD count too, for the alert's 30-day SLI (`sli_30d_pct`).
+          {
+            record: $.recorded_bad_metric,
+            expr: $.bad_count(sli, '30d'),
+            labels: { sli: sli.key },
+          },
+        ]
         for sli in slis
-      ],
+      ]),
     },
 
   /**
@@ -452,13 +480,15 @@
   ]),
 
   /**
-   * The SLI as MEASURED over `window`: the percent of events that were good,
-   * `100 * (1 - bad / events)`. This is the number an alert prints next to the
-   * objective, so a reader compares "SLI: 91.2%" against "SLO: 95%" directly.
+   * The SLI as the SLO judges it: the percent of the trailing 30 days' events that were
+   * good, `100 * (1 - bad / events)`, over the same window the budget is sized on. This
+   * is the number an alert prints next to the objective, so "SLI: 95.42%" against
+   * "SLO: 95%" agrees with the budget the alert is talking about, and below the
+   * objective means the budget is already spent.
    *
-   * Measured, not derived from the burn. `1 - burn x (1 - objective)` gives the same
-   * number only when the window's traffic is a proportional slice of the month, which
-   * is exactly what a quiet dimension's short window is not (see the header).
+   * Reads both 30-day counts from the recording rules when `recorded_events` is set,
+   * since a live 30-day scan on every evaluation of every tier is what those exist to
+   * avoid.
    *
    * Tagged with `sli` ONLY — not `objective`, and not `decorate`. The alert reads this
    * through `$values`, and Grafana attaches a captured value to an alert instance when
@@ -467,14 +497,11 @@
    * matters: on a per-chain SLI it is one `label_replace` per chain, and repeating it
    * here would roughly double a rule that is already near Amazon Managed Grafana's
    * payload limit.
-   *
-   * A dimension with no events in the window divides by zero and yields NaN or nothing;
-   * neither can be on a firing instance, which needs bad events in the same window.
    */
-  measured_pct(sli, window)::
+  sli_30d_pct(sli)::
     'label_replace(100 * (1 - %s / (%s)), "sli", "%s", "", "")' % [
-      $.bad_count(sli, window),
-      sli.events(window),
+      $.bad_30d(sli),
+      $.events_30d(sli),
       sli.key,
     ],
 

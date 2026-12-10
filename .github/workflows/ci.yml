@@ -46,6 +46,19 @@ jobs:
         working-directory: slo/tests
         run: jsonnet -o /dev/null cost_smoke.jsonnet
 
+      # Executes the alert descriptions as Grafana's template engine would (Go
+      # text/template), since jsonnet can only check their shape.
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+          cache: false
+
+      - name: Render SLO alert descriptions
+        working-directory: slo/tests
+        run: |
+          jsonnet -o render_cases.generated.json render_cases.jsonnet
+          cd render && go test ./...
+
       - name: Evaluate SLO rules
         working-directory: slo/tests
         run: |

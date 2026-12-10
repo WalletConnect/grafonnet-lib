@@ -51,8 +51,9 @@ assert std.length(std.findSubstr('$values.LS', fast.annotations.summary)) == 1;
 assert ref(fast, 'RATE').model.expression == '$LS / 24' : ref(fast, 'RATE').model.expression;
 assert ref(fast, 'DAYS').model.expression == '720 / $LS' : ref(fast, 'DAYS').model.expression;
 assert fast.condition == 'C';
+assert ref(fast, 'DAYS_H').model.expression == '$DAYS * 24' && ref(fast, 'DAYS_M').model.expression == '$DAYS * 1440';
 assert std.split(fast.annotations.description, '\n') == [
-  '{{ with $values.DAYS }}{{ printf "%.1f" .Value }}{{ else }}?{{ end }} days until SLO violation: AWS spend',
+  '%s: AWS spend' % (import '../rule.libsonnet').untilViolation('DAYS', labelled = false),
   '',
   'SLI: ${{ with $values.RATE }}{{ printf "%.2f" .Value }}{{ else }}?{{ end }}/h over the 24h ending 14h ago',
   'SLO: $1.00/h ($720/month)',

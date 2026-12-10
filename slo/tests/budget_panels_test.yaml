@@ -126,14 +126,15 @@ tests:
         alertname: PANEL_REMAINING_AT_ZERO_fast
         exp_alerts: []
 
-  # THE MEASURED SLI the alert description prints next to the objective: the percent of
-  # events in the tier's long window that were good. 180 bad of 720 in the hour is 75.0%,
-  # and must be exactly that, not a figure derived from the burn and the objective.
+  # THE SLI the alert description prints next to the objective: the percent of events in
+  # the trailing 30 days that were good (here, all 200 minutes of data). 3 bad of every 12
+  # is 75.0%, and must be exactly that, not a figure derived from the burn and the
+  # objective.
   #
   # Labels are `sli` and the SLI's own `by` labels ONLY: Grafana attaches this value to an
   # alert instance by label subset, and an `objective` or `decorate` label here would only
   # cost rule size.
-  - name: measured SLI is the good share of the long window
+  - name: alert SLI is the good share of the trailing 30 days
     interval: 1m
     input_series:
       - series: 'budget_probe_total'
