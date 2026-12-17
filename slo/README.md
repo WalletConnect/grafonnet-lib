@@ -33,8 +33,39 @@ window. Everything here counts events against a budget; nothing takes a rate.
   bad(w):: 'sum(increase(http_requests_total{code=~"5.."}[%s]))' % w,
   events(w):: 'sum(increase(http_requests_total[%s]))' % w,
   // tiers: ['budget'],               // optional; see "Loose objectives" below
+  // name: 'API Availability',        // optional; defaults to the key in title case
+  // threshold: '< 500ms',            // optional; printed after the SLI and SLO percents.
+  //                                  // A template, so a per-dimension threshold can read
+  //                                  // a label: '{{ with $labels.t }}< {{ . }}{{ end }}'
 }
 ```
+
+Each alert's description is a few short lines, e.g.:
+
+```
+2.1 days until SLO violation: RPC Chain Latency on Gnosis Chain Mainnet (eip155:100)
+
+SLI: 95.42% < 500ms
+SLO: 95% < 500ms
+
+Dashboard: https://<grafana>/d/blockchainapi-prod?from=now-3d&to=now&var-chain=eip155%3A100
+```
+
+- The SLI is over the trailing 30 days, the window the SLO is judged on
+  (`burn_rate.sli_30d_pct`, read from the recording rules when `recorded_events` is set).
+  Below the objective, the first line is `SLO is being violated: …`.
+- The time is in days, hours or minutes. By default it is how long a full 30-day budget
+  lasts at the burn over the tier's long window; set `days_until_violation` to supply your
+  own PromQL (e.g. budget left ÷ current burn).
+- A consumer's own SLO rule (e.g. a budget-aware runway rule with a `DAYS` node) gets the
+  same text from `sloRule.annotation(ds, slis, opts, window, interval_seconds, 'DAYS')`:
+  merge its `description` into the rule's annotations and its `data` into the rule's data.
+  `DAYS` of 0 or less reads `SLO is being violated`.
+- The 30-day SLI reads a recorded 30-day bad count when `recorded_events.bad_metric` is
+  set (opt-in, `recording_group` then records it); otherwise it scans 30 days live.
+- The dashboard line appears when `dashboard_uid` is set. The link is built from
+  Grafana's `externalURL`, opens the SLI's `dashboard_panel_id` if it has one, and appends
+  `dashboard_query` (a template, e.g. a `var-` parameter from `$labels`).
 
 `bad` and `events` **must aggregate identically** — same `by` labels — because they are
 divided and `and`-ed, and a mismatch silently drops every series.
@@ -52,8 +83,8 @@ local slis      = import 'slis.libsonnet';
     name_prefix:    vars.envCapitalized,
     labels:         vars.labels,
     priority_label: 'og_priority',        // default 'priority'
-    dimension_hint: 'Any chain_id label on this instance names the chain that is burning.',
-    dashboard_hint: "then that chain's row under Chain RPC Router.",
+    dimension_template: '{{ if $labels.chain_id }} on chain {{ $labels.chain_id }}{{ end }}',
+    dashboard_uid:  'blockchainapi-' + vars.environment,
   }),
 }
 

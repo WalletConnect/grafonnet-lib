@@ -70,6 +70,11 @@
    *               default. See `tiers_for` — a loose objective is mathematically
    *               unable to trip the faster tiers, so it must opt out explicitly
    *               rather than be dropped silently.
+   *   name        OPTIONAL readable name for the alert text ("RPC Chain Latency").
+   *               Defaults to the key in title case, with known acronyms upper-cased.
+   *   threshold   OPTIONAL text after both percentages in the alert, for an SLI whose
+   *               good event is "under a threshold" ("< 500ms" gives
+   *               "SLO: 95% < 500ms"). A Grafana template, so it may read a label.
    */
 
   // The recommended tiers from the workbook's table for a 30-day budget, with
@@ -324,6 +329,30 @@
    */
   recorded_events:: null,
 
+  /**
+   * Where `recording_group` records each SLI's 30-day bad count, if anywhere:
+   * `recorded_events.bad_metric`, e.g. `slo:bad:increase30d`. OPT-IN, so a consumer
+   * already recording that metric itself does not end up with two rules writing the
+   * same series. Without it, `bad_30d` scans 30 days live on every evaluation, which a
+   * consumer that set `recorded_events` to save exactly that cost will want to avoid.
+   */
+  recorded_bad_metric::
+    if $.recorded_events == null then null else std.get($.recorded_events, 'bad_metric', null),
+
+  /**
+   * The 30-day bad count, from the recording rule when `recorded_events.bad_metric` is
+   * set. Unlike `events_30d` there is no fallback: it only feeds the SLI an alert
+   * PRINTS (see `sli_30d_pct`), never a condition, so a missing recording shows as "?"
+   * rather than costing a live 30-day scan on every evaluation.
+   */
+  bad_30d(sli)::
+    if $.recorded_bad_metric == null then $.bad_count(sli, '30d')
+    else 'max without (sli) (last_over_time(%s{sli="%s"}[%s]))' % [
+      $.recorded_bad_metric,
+      sli.key,
+      $.recorded_events.lookback,
+    ],
+
   events_30d(sli)::
     if $.recorded_events == null then sli.events('30d')
     else 'max without (sli) (last_over_time(%s{sli="%s"}[%s]))' % [
@@ -346,14 +375,23 @@
     {
       name: name,
       interval: $.recorded_events.interval,
-      rules: [
-        {
-          record: $.recorded_events.metric,
-          expr: sli.events('30d'),
-          labels: { sli: sli.key },
-        }
+      rules: std.flattenArrays([
+        [
+          {
+            record: $.recorded_events.metric,
+            expr: sli.events('30d'),
+            labels: { sli: sli.key },
+          },
+        ] + (
+          // The 30-day BAD count too, when asked for (`recorded_events.bad_metric`).
+          if $.recorded_bad_metric == null then [] else [{
+            record: $.recorded_bad_metric,
+            expr: $.bad_count(sli, '30d'),
+            labels: { sli: sli.key },
+          }]
+        )
         for sli in slis
-      ],
+      ]),
     },
 
   /**
@@ -445,6 +483,32 @@
     $.budget_events(sli),
     $.decimal(30 * 86400 / window_seconds),
   ]),
+
+  /**
+   * The SLI as the SLO judges it: the percent of the trailing 30 days' events that were
+   * good, `100 * (1 - bad / events)`, over the same window the budget is sized on. This
+   * is the number an alert prints next to the objective, so "SLI: 95.42%" against
+   * "SLO: 95%" agrees with the budget the alert is talking about, and below the
+   * objective means the budget is already spent.
+   *
+   * Reads both 30-day counts from the recording rules when `recorded_events` (and its
+   * `bad_metric`) are set, since a live 30-day scan on every evaluation of every tier
+   * is what those exist to avoid.
+   *
+   * Tagged with `sli` ONLY — not `objective`, and not `decorate`. The alert reads this
+   * through `$values`, and Grafana attaches a captured value to an alert instance when
+   * the capture's labels are a SUBSET of the instance's, so the SLI key plus the SLI's
+   * own `by` labels are enough to land on the right instance. Skipping `decorate`
+   * matters: on a per-chain SLI it is one `label_replace` per chain, and repeating it
+   * here would roughly double a rule that is already near Amazon Managed Grafana's
+   * payload limit.
+   */
+  sli_30d_pct(sli)::
+    'label_replace(100 * (1 - %s / (%s)), "sli", "%s", "", "")' % [
+      $.bad_30d(sli),
+      $.events_30d(sli),
+      sli.key,
+    ],
 
   /**
    * Percent of the 30-day error budget still unspent: 100% is a clean month, 0% is

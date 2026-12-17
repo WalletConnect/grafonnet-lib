@@ -73,6 +73,18 @@ local panelGroup(tier) = {
       alert: 'PANEL_REMAINING_AT_MINUS_100_%s' % tier.key,
       expr: 'abs(%s + 100) < 10' % burnRate.budget_remaining_pct(probe),
     },
+    // The SLI the alert description prints (`sli_30d_pct`), over the trailing 30 days,
+    // with the value as an annotation so a case can pin the number.
+    {
+      alert: 'MEASURED_SLI_%s' % tier.key,
+      expr: burnRate.sli_30d_pct(probe),
+      annotations: { value: '{{ printf "%.1f" $value }}' },
+    },
+    {
+      alert: 'MEASURED_SLI_BY_ROUTE_%s' % tier.key,
+      expr: burnRate.sli_30d_pct(fixtures.byRoute),
+      annotations: { value: '{{ printf "%.1f" $value }}' },
+    },
   ],
 };
 
@@ -86,7 +98,7 @@ local panelGroup(tier) = {
 // the state between deploying the alerts and the ruler's first evaluation — or forever,
 // if the recording rule is never provisioned.
 local recorded = burnRate + {
-  recorded_events:: { metric: 'slo:events:increase30d', interval: '1h', lookback: '2h15m' },
+  recorded_events:: { metric: 'slo:events:increase30d', bad_metric: 'slo:bad:increase30d', interval: '1h', lookback: '2h15m' },
 };
 local plain = fixtures.plain;
 local recordedGroup = {
@@ -100,6 +112,16 @@ local recordedGroup = {
       alert: 'RECORDED_BUDGET',
       expr: recorded.budget_events(plain),
       annotations: { budget: '{{ printf "%.0f" $value }}' },
+    },
+    // The alert's 30-day SLI, read from both recorded counts, against the inline one.
+    {
+      alert: 'RECORDED_SLI',
+      expr: recorded.sli_30d_pct(plain),
+      annotations: { value: '{{ printf "%.2f" $value }}' },
+    },
+    {
+      alert: 'RECORDED_SLI_PARITY',
+      expr: 'abs(%s - %s) > 0.001' % [recorded.sli_30d_pct(plain), burnRate.sli_30d_pct(plain)],
     },
   ],
 };

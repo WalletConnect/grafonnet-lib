@@ -46,6 +46,21 @@ assert fast.no_data_state == 'OK' && stale.no_data_state == 'Alerting';
 // The spend lands in the notification title.
 assert std.length(std.findSubstr('$values.LS', fast.annotations.summary)) == 1;
 
+// The description has the SLO alerts' shape. At $720/month the pace is $1/h, and a 24h
+// window at $X spent is $X/24 per hour, so a full budget lasts 720 x 24 / 24 / X days.
+assert ref(fast, 'RATE').model.expression == '$LS / 24' : ref(fast, 'RATE').model.expression;
+assert ref(fast, 'DAYS').model.expression == '720 / $LS' : ref(fast, 'DAYS').model.expression;
+assert fast.condition == 'C';
+assert ref(fast, 'DAYS_H').model.expression == '$DAYS * 24' && ref(fast, 'DAYS_M').model.expression == '$DAYS * 1440';
+assert std.split(fast.annotations.description, '\n') == [
+  '%s: AWS spend' % (import '../rule.libsonnet').untilViolation('DAYS', labelled = false),
+  '',
+  'SLI: ${{ with $values.RATE }}{{ printf "%.2f" .Value }}{{ else }}?{{ end }}/h over the 24h ending 14h ago',
+  'SLO: $1.00/h ($720/month)',
+  '',
+  'Cost Explorer: group by usage type, hourly, this account.',
+] : fast.annotations.description;
+
 assert std.length(group.rules) == 4;
 
 // The panels draw the same budget and tiers the rules use. At $720/month the pace is

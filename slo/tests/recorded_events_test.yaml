@@ -37,3 +37,24 @@ tests:
         exp_alerts:
           - exp_annotations:
               budget: '1742'
+
+  # The alert's 30-day SLI from the recorded bad and event counts equals the inline one.
+  # 1 bad per 10m over the whole 3 days is 432 of 174,240 events: 99.75% good.
+  - name: recorded 30d SLI matches the inline SLI
+    interval: 10m
+    input_series:
+      - series: 'fixture_total'
+        values: '0+600x288 172800+10x144'
+      - series: 'fixture_bad_total'
+        values: '0+1x432'
+    alert_rule_test:
+      - eval_time: 4320m
+        alertname: RECORDED_SLI_PARITY
+        exp_alerts: []
+      - eval_time: 4320m
+        alertname: RECORDED_SLI
+        exp_alerts:
+          - exp_labels:
+              sli: plain
+            exp_annotations:
+              value: '99.75'
