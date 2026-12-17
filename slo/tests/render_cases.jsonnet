@@ -33,6 +33,11 @@ local latency = {
   runway: sloRule.annotation(ds, [latency], {
     dimension_template: '{{ if $labels.chain_name }} on {{ $labels.chain_name }} ({{ $labels.chain_id }}){{ end }}',
   }, '6h', 300, 'DAYS').description,
+  // A threshold that differs per dimension, read from an instance label the consumer
+  // attaches (blockchain-api's per-chain latency threshold).
+  labelled_threshold: sloRule.annotation(ds, [latency { threshold: '{{ with $labels.latency_threshold }}< {{ . }}{{ end }}' }], {
+    dimension_template: '{{ if $labels.chain_name }} on {{ $labels.chain_name }} ({{ $labels.chain_id }}){{ end }}',
+  }, '6h', 300, 'DAYS').description,
   multi: sloRule.rule(ds, 'f', fixtures.slis, fast, {
     dimension_template: '{{ if $labels.route }} on route {{ $labels.route }}{{ end }}',
   }).annotations.description,

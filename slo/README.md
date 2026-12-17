@@ -34,7 +34,9 @@ window. Everything here counts events against a budget; nothing takes a rate.
   events(w):: 'sum(increase(http_requests_total[%s]))' % w,
   // tiers: ['budget'],               // optional; see "Loose objectives" below
   // name: 'API Availability',        // optional; defaults to the key in title case
-  // threshold: '< 500ms',            // optional; printed after the SLI and SLO percents
+  // threshold: '< 500ms',            // optional; printed after the SLI and SLO percents.
+  //                                  // A template, so a per-dimension threshold can read
+  //                                  // a label: '{{ with $labels.t }}< {{ . }}{{ end }}'
 }
 ```
 

@@ -115,6 +115,12 @@ func TestDescriptions(t *testing.T) {
 			want:   "SLO is being violated: RPC Chain Latency on Gnosis Chain Mainnet (eip155:100)\n\nSLI: 94.97% < 500ms\nSLO: 95% < 500ms",
 		},
 		{
+			name: "threshold from a label", tmpl: cases["labelled_threshold"],
+			labels: map[string]string{"sli": "rpc-chain-latency", "chain_id": "eip155:5000", "chain_name": "Mantle Mainnet", "latency_threshold": "2s"},
+			values: with(lasts("DAYS", 1.5), "SLI", 95.2),
+			want:   "1.5 days until SLO violation: RPC Chain Latency on Mantle Mainnet (eip155:5000)\n\nSLI: 95.20% < 2s\nSLO: 95% < 2s",
+		},
+		{
 			name: "several SLIs in one rule", tmpl: cases["multi"], labels: map[string]string{"sli": "by-route", "route": "/a"},
 			values: with(lasts("LASTS", 3.5), "SLI", 99.31),
 			want:   "3.5 days until SLO violation: By Route on route /a\n\nSLI: 99.31%\nSLO: 99%",
